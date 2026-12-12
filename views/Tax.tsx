@@ -1,9 +1,10 @@
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
-import { ELIGIBLE_TAX_CATEGORIES, getLocalDateStr } from '../types';
+import { ELIGIBLE_TAX_CATEGORIES, getLocalDateStr, compressReceiptImage } from '../types';
 import { Card, Button, Input, Select, Badge } from '../components/Shared';
-import { FileText, Plus, Trash2, Download, Link2, Edit2, X, Save, Calendar } from 'lucide-react';
+import { ReceiptCropModal } from '../components/ReceiptCropModal';
+import { FileText, Plus, Trash2, Download, Link2, Edit2, X, Save, Calendar, Image as ImageIcon, Printer, AlertCircle } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 
 // Year-by-Year Malaysian LHDN Tax Relief Caps & Categories (YA 2024 - YA 2026+)
@@ -57,7 +58,22 @@ const getTaxConfigForYear = (year: number): { caps: Record<string, number>; cate
 export const TaxView: React.FC = () => {
   const { data, addTaxItem, deleteTaxItem, updateTaxItem, updateTaxYearConfig, updateTransaction, exportDataCSV } = useApp();
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
-  const [recordFilter, setRecordFilter] = useState<'all' | 'no_receipt' | 'no_einv'>('all');
+  const [recordFilter, setRecordFilter] = useState<'all' | 'no_receipt' | 'no_einv' | 'no_photo'>('all');
+  const [manualReceiptImage, setManualReceiptImage] = useState<string | null>(null);
+  const [manualReceiptImage2, setManualReceiptImage2] = useState<string | null>(null);
+  const [viewingReceiptItem, setViewingReceiptItem] = useState<any | null>(null);
+  const [cropSession, setCropSession] = useState<{ src: string; target: 'manual1' | 'manual2' | 'edit1' | 'edit2' } | null>(null);
+  const manualPhotoRef = useRef<HTMLInputElement | null>(null);
+  const manualPhotoRef2 = useRef<HTMLInputElement | null>(null);
+  const editPhotoRef = useRef<HTMLInputElement | null>(null);
+  const editPhotoRef2 = useRef<HTMLInputElement | null>(null);
+
+  const handleDownloadJpg = (dataUrl: string, filename: string) => {
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = filename;
+    a.click();
+  };
 
   // Manage Tax Categories & Caps Modal + Yearly Jan 1 Prompt
   const [showManageTaxModal, setShowManageTaxModal] = useState(false);
@@ -185,6 +201,8 @@ export const TaxView: React.FC = () => {
         date: t.date,
         receiptNumber: t.receiptNumber || '', // Pull from transaction
         hasEInvoice: t.hasEInvoice || false, // Pull from transaction
+        receiptImage: t.receiptImage || undefined, // Pull stored receipt proof
+        receiptImage2: t.receiptImage2 || undefined, // Pull optional 2nd photo
         isManual: false,
         originalId: t.id // Reference to real transaction ID
       }));
@@ -238,12 +256,16 @@ export const TaxView: React.FC = () => {
         amount: parseFloat(amount),
         date: date,
         receiptNumber: receipt,
-        hasEInvoice: eInvoice
+        hasEInvoice: eInvoice,
+        receiptImage: manualReceiptImage || undefined,
+        receiptImage2: manualReceiptImage2 || undefined
     });
     setAmount('');
     setDescription('');
     setReceipt('');
     setEInvoice(false);
+    setManualReceiptImage(null);
+    setManualReceiptImage2(null);
     setDate(getLocalDateStr());
   };
 
@@ -269,7 +291,9 @@ export const TaxView: React.FC = () => {
               amount: newAmount,
               date: newDate,
               receiptNumber: editingItem.receiptNumber,
-              hasEInvoice: editingItem.hasEInvoice
+              hasEInvoice: editingItem.hasEInvoice,
+              receiptImage: editingItem.receiptImage || undefined,
+              receiptImage2: editingItem.receiptImage2 || undefined
           });
       } else {
           // Update Synced Expense Transaction
@@ -284,7 +308,9 @@ export const TaxView: React.FC = () => {
                   category: newCat,
                   // Save tax specific fields back to transaction
                   receiptNumber: editingItem.receiptNumber,
-                  hasEInvoice: editingItem.hasEInvoice
+                  hasEInvoice: editingItem.hasEInvoice,
+                  receiptImage: editingItem.receiptImage || undefined,
+                  receiptImage2: editingItem.receiptImage2 || undefined
               });
           }
       }
@@ -298,7 +324,75 @@ export const TaxView: React.FC = () => {
       a.href = window.URL.createObjectURL(blob);
       a.download = `tax_relief_${selectedYear}.csv`;
       a.click();
-  }
+  };
+
+  const handlePrintAuditPack = () => {
+      const w = window.open('', '_blank');
+      if (!w) {
+          alert('Please allow pop-ups to print / save the LHDN Audit Pack as PDF.');
+          return;
+      }
+      const rowsHtml = allItems.map(item => `
+        <tr>
+          <td>${item.date}</td>
+          <td>${item.category}</td>
+          <td>${item.description || '-'}</td>
+          <td>${item.receiptNumber || '-'}</td>
+          <td>${item.hasEInvoice ? 'Yes' : 'No'}</td>
+          <td>${item.receiptImage ? 'Attached' : '-'}</td>
+          <td style="text-align:right;font-weight:600;">${item.amount.toFixed(2)}</td>
+        </tr>
+      `).join('');
+
+      const receiptsHtml = allItems.filter(i => i.receiptImage || i.receiptImage2).map((item, idx) => {
+        const imgsArr = [item.receiptImage, item.receiptImage2].filter(Boolean) as string[];
+        const gridStyle = imgsArr.length > 1
+          ? 'display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start;'
+          : 'text-align:center;';
+        const imgs = `<div style="${gridStyle}">${imgsArr
+          .map((src, pIdx) => `<div><p style="font-size:10px;color:#555;margin:0 0 4px;">Photo ${pIdx + 1}</p><img src="${src}" /></div>`)
+          .join('')}</div>`;
+        return `
+        <div class="receipt-page">
+          <h3>Receipt #${idx + 1}: ${item.category} (${item.date})</h3>
+          <p class="rcpt-meta"><strong>Description:</strong> ${item.description || '-'} | <strong>Amount:</strong> RM ${item.amount.toFixed(2)} | <strong>Receipt #:</strong> ${item.receiptNumber || '-'} | <strong>E-Invoice:</strong> ${item.hasEInvoice ? 'Yes' : 'No'}</p>
+          ${imgs}
+        </div>
+      `;
+      }).join('');
+
+      w.document.write(`<!DOCTYPE html><html><head><title>LHDN Tax Relief Audit Pack - YA ${selectedYear}</title><style>
+        @page{size:A4 portrait;margin:12mm;}
+        *{box-sizing:border-box;}
+        html,body{margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,sans-serif;color:#111;}
+        h1{margin:0 0 4px;font-size:20px;}
+        .meta{color:#555;font-size:11px;margin-bottom:14px;}
+        table{width:100%;border-collapse:collapse;margin-bottom:18px;font-size:11px;}
+        th,td{border:1px solid #d1d5db;padding:5px 7px;text-align:left;}
+        th{background:#f3f4f6;}
+        .summary{display:flex;gap:12px;margin-bottom:14px;font-size:12px;}
+        .box{border:1px solid #d1d5db;border-radius:8px;padding:8px 12px;flex:1;}
+        .receipt-page{page-break-before:always;page-break-inside:avoid;break-inside:avoid;max-height:270mm;overflow:hidden;}
+        .receipt-page h3{margin:0 0 4px;font-size:15px;}
+        .rcpt-meta{font-size:11px;margin:0 0 8px;color:#333;}
+        .receipt-page img{max-width:100%;max-height:215mm;width:auto;height:auto;object-fit:contain;border:1px solid #ccc;border-radius:4px;display:block;margin:0 auto;}
+      </style></head><body>
+        <h1>LHDN Tax Relief Audit Pack — YA ${selectedYear}</h1>
+        <div class="meta">Generated on ${new Date().toLocaleString()} • Keep supporting records for 7 years per LHDN guidelines.</div>
+        <div class="summary">
+          <div class="box"><strong>Total Relief Claimable:</strong><br/>MYR ${totalRelief.toFixed(2)}</div>
+          <div class="box"><strong>Total Tax Paid (PCB):</strong><br/>MYR ${totalTaxPaid.toFixed(2)}</div>
+          <div class="box"><strong>Receipts Attached:</strong><br/>${allItems.filter(i => i.receiptImage).length} / ${allItems.length}</div>
+        </div>
+        <table>
+          <thead><tr><th>Date</th><th>Category</th><th>Description</th><th>Receipt #</th><th>E-Inv</th><th>Photo</th><th style="text-align:right;">Amount (RM)</th></tr></thead>
+          <tbody>${rowsHtml || '<tr><td colspan="7" style="text-align:center;">No records</td></tr>'}</tbody>
+        </table>
+        ${receiptsHtml}
+        <script>window.onload=function(){window.print();}</script>
+      </body></html>`);
+      w.document.close();
+  };
 
   return (
     <div className="space-y-6 pb-24">
@@ -312,7 +406,10 @@ export const TaxView: React.FC = () => {
             >
                 {yearOptions.map(y => <option key={y} value={y}>{y}</option>)}
             </select>
-            <button onClick={handleDownload} className="p-2 bg-gray-100 rounded-full text-gray-600">
+            <button onClick={handlePrintAuditPack} className="p-2 bg-indigo-100 rounded-full text-indigo-600" title={`Print / Save PDF Audit Pack (YA ${selectedYear})`}>
+                <Printer size={20} />
+            </button>
+            <button onClick={handleDownload} className="p-2 bg-gray-100 rounded-full text-gray-600" title="Export CSV">
                 <Download size={20} />
             </button>
         </div>
@@ -416,6 +513,68 @@ export const TaxView: React.FC = () => {
                   <input type="checkbox" checked={eInvoice} onChange={e => setEInvoice(e.target.checked)} id="einv" className="w-5 h-5 rounded text-ios-blue"/>
                   <label htmlFor="einv" className="text-sm text-gray-700">E-Invoice Obtained</label>
               </div>
+              <div className="space-y-2">
+                <input
+                  ref={manualPhotoRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!f) return;
+                    const previewUrl = await compressReceiptImage(f, 1800, 0.9);
+                    setCropSession({ src: previewUrl, target: 'manual1' });
+                  }}
+                  className="hidden"
+                />
+                <input
+                  ref={manualPhotoRef2}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!f) return;
+                    const previewUrl = await compressReceiptImage(f, 1800, 0.9);
+                    setCropSession({ src: previewUrl, target: 'manual2' });
+                  }}
+                  className="hidden"
+                />
+                {manualReceiptImage ? (
+                  <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-lg p-2">
+                    <img src={manualReceiptImage} alt="Receipt 1" className="w-10 h-10 object-cover rounded border border-gray-200" />
+                    <span className="text-xs font-semibold text-emerald-700 flex-1">Photo 1 attached</span>
+                    <button type="button" onClick={() => setCropSession({ src: manualReceiptImage, target: 'manual1' })} className="text-xs text-ios-blue px-1">Crop</button>
+                    <button type="button" onClick={() => setManualReceiptImage(null)} className="text-xs text-red-500 px-1">Remove</button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => manualPhotoRef.current?.click()}
+                    className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg border border-dashed border-gray-300 text-xs font-medium text-gray-600 hover:border-ios-blue hover:text-ios-blue"
+                  >
+                    <ImageIcon size={14} /> Attach Receipt Photo 1 (Crop & Enhance)
+                  </button>
+                )}
+                {manualReceiptImage2 ? (
+                  <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-lg p-2">
+                    <img src={manualReceiptImage2} alt="Receipt 2" className="w-10 h-10 object-cover rounded border border-gray-200" />
+                    <span className="text-xs font-semibold text-emerald-700 flex-1">Photo 2 attached</span>
+                    <button type="button" onClick={() => setCropSession({ src: manualReceiptImage2, target: 'manual2' })} className="text-xs text-ios-blue px-1">Crop</button>
+                    <button type="button" onClick={() => setManualReceiptImage2(null)} className="text-xs text-red-500 px-1">Remove</button>
+                  </div>
+                ) : manualReceiptImage && (
+                  <button
+                    type="button"
+                    onClick={() => manualPhotoRef2.current?.click()}
+                    className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg border border-dashed border-gray-300 text-[11px] font-medium text-gray-500 hover:border-ios-blue hover:text-ios-blue"
+                  >
+                    <Plus size={12} /> Add 2nd Photo (Page 2 / Official Receipt)
+                  </button>
+                )}
+              </div>
               <Button type="submit" className="w-full flex justify-center gap-2"><Plus size={18}/> Add Record</Button>
           </form>
       </Card>
@@ -423,11 +582,12 @@ export const TaxView: React.FC = () => {
       <div className="space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="font-semibold text-gray-700 ml-1">Records for {selectedYear}</h3>
-            <div className="flex gap-1">
+            <div className="flex gap-1 flex-wrap justify-end">
               {[
                 { id: 'all', label: 'All' },
-                { id: 'no_receipt', label: 'No Receipt' },
-                { id: 'no_einv', label: 'No E-Inv' }
+                { id: 'no_receipt', label: 'No Ref' },
+                { id: 'no_einv', label: 'No E-Inv' },
+                { id: 'no_photo', label: 'No Photo' }
               ].map(f => (
                 <button
                   key={f.id}
@@ -443,27 +603,41 @@ export const TaxView: React.FC = () => {
           {allItems.filter(t => {
             if (recordFilter === 'no_receipt') return !t.receiptNumber;
             if (recordFilter === 'no_einv') return !t.hasEInvoice;
+            if (recordFilter === 'no_photo') return !t.receiptImage;
             return true;
           }).length === 0 ? <p className="text-gray-400 text-center py-4">No records found.</p> : 
             allItems.filter(t => {
               if (recordFilter === 'no_receipt') return !t.receiptNumber;
               if (recordFilter === 'no_einv') return !t.hasEInvoice;
+              if (recordFilter === 'no_photo') return !t.receiptImage;
               return true;
-            }).map(t => (
-                <div key={t.id} className={`bg-white p-4 rounded-xl shadow-sm border ${t.isManual ? 'border-gray-100' : 'border-blue-100 bg-blue-50/20'} flex justify-between items-center`}>
-                    <div>
-                        <div className="flex items-center gap-2">
+            }).map(t => {
+              const missingProof = !t.receiptNumber && !t.hasEInvoice && !t.receiptImage && t.category !== 'PCB';
+              return (
+                <div key={t.id} className={`bg-white p-4 rounded-xl shadow-sm border ${t.isManual ? 'border-gray-100' : 'border-blue-100 bg-blue-50/20'} flex justify-between items-center gap-2`}>
+                    <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                            <p className="font-semibold text-gray-900">{t.category}</p>
                            {!t.isManual && <span className="text-[10px] bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded flex items-center gap-1"><Link2 size={10}/> Synced</span>}
+                           {missingProof && <span className="text-[10px] bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded flex items-center gap-0.5 font-medium"><AlertCircle size={10}/> No Proof</span>}
                         </div>
-                        <p className="text-sm text-gray-500">{t.description}</p>
-                        <div className="flex items-center gap-2 mt-1">
+                        <p className="text-sm text-gray-500 truncate">{t.description}</p>
+                        <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                             <span className="text-xs text-gray-400">{t.date}</span>
                             {t.receiptNumber && <span className="text-xs bg-gray-100 px-2 py-0.5 rounded text-gray-600">Ref: {t.receiptNumber}</span>}
                             {t.hasEInvoice && <span className="text-xs bg-green-100 text-green-700 px-2 py-0.5 rounded flex items-center gap-1"><FileText size={10}/> E-Inv</span>}
+                            {t.receiptImage && (
+                              <button
+                                type="button"
+                                onClick={() => setViewingReceiptItem(t)}
+                                className="text-xs bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded flex items-center gap-1 font-medium hover:bg-emerald-200"
+                              >
+                                <ImageIcon size={10}/> View Receipt
+                              </button>
+                            )}
                         </div>
                     </div>
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-3 flex-shrink-0">
                         <div className="text-right">
                            <span className="font-bold text-gray-800 block">{t.amount.toFixed(2)}</span>
                            <button 
@@ -480,7 +654,8 @@ export const TaxView: React.FC = () => {
                         )}
                     </div>
                 </div>
-            ))
+              );
+            })
           }
       </div>
 
@@ -516,6 +691,70 @@ export const TaxView: React.FC = () => {
                       <div className="flex items-center gap-2 py-2">
                             <input type="checkbox" checked={editingItem.hasEInvoice} onChange={e => setEditingItem({...editingItem, hasEInvoice: e.target.checked})} id="edit-einv" className="w-5 h-5 rounded text-ios-blue"/>
                             <label htmlFor="edit-einv" className="text-sm text-gray-700">E-Invoice Obtained</label>
+                      </div>
+                      <div className="space-y-2">
+                        <input
+                          ref={editPhotoRef}
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!f) return;
+                            const previewUrl = await compressReceiptImage(f, 1800, 0.9);
+                            setCropSession({ src: previewUrl, target: 'edit1' });
+                          }}
+                          className="hidden"
+                        />
+                        <input
+                          ref={editPhotoRef2}
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!f) return;
+                            const previewUrl = await compressReceiptImage(f, 1800, 0.9);
+                            setCropSession({ src: previewUrl, target: 'edit2' });
+                          }}
+                          className="hidden"
+                        />
+                        {editingItem.receiptImage ? (
+                          <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-lg p-2">
+                            <img src={editingItem.receiptImage} alt="Receipt 1" className="w-10 h-10 object-cover rounded border border-gray-200" />
+                            <span className="text-xs font-semibold text-emerald-700 flex-1">Photo 1</span>
+                            <button type="button" onClick={() => setCropSession({ src: editingItem.receiptImage, target: 'edit1' })} className="text-xs text-ios-blue px-1">Crop</button>
+                            <button type="button" onClick={() => editPhotoRef.current?.click()} className="text-xs text-blue-600 px-1">Replace</button>
+                            <button type="button" onClick={() => setEditingItem({...editingItem, receiptImage: undefined})} className="text-xs text-red-500 px-1">Del</button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => editPhotoRef.current?.click()}
+                            className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg border border-dashed border-gray-300 text-xs font-medium text-gray-600 hover:border-ios-blue hover:text-ios-blue"
+                          >
+                            <ImageIcon size={14} /> Attach Photo 1 (Crop & Enhance)
+                          </button>
+                        )}
+                        {editingItem.receiptImage2 ? (
+                          <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-lg p-2">
+                            <img src={editingItem.receiptImage2} alt="Receipt 2" className="w-10 h-10 object-cover rounded border border-gray-200" />
+                            <span className="text-xs font-semibold text-emerald-700 flex-1">Photo 2</span>
+                            <button type="button" onClick={() => setCropSession({ src: editingItem.receiptImage2, target: 'edit2' })} className="text-xs text-ios-blue px-1">Crop</button>
+                            <button type="button" onClick={() => editPhotoRef2.current?.click()} className="text-xs text-blue-600 px-1">Replace</button>
+                            <button type="button" onClick={() => setEditingItem({...editingItem, receiptImage2: undefined})} className="text-xs text-red-500 px-1">Del</button>
+                          </div>
+                        ) : editingItem.receiptImage && (
+                          <button
+                            type="button"
+                            onClick={() => editPhotoRef2.current?.click()}
+                            className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg border border-dashed border-gray-300 text-[11px] font-medium text-gray-500 hover:border-ios-blue hover:text-ios-blue"
+                          >
+                            <Plus size={12} /> Add 2nd Photo (Page 2 / Official Receipt)
+                          </button>
+                        )}
                       </div>
                   </div>
                   <div className="p-4 bg-gray-50">
@@ -621,6 +860,106 @@ export const TaxView: React.FC = () => {
             </Button>
           </div>
         </div>
+      )}
+      {/* --- RECEIPT VIEWER & PRINT MODAL --- */}
+      {viewingReceiptItem && (viewingReceiptItem.receiptImage || viewingReceiptItem.receiptImage2) && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="p-3 border-b border-gray-100 flex items-center justify-between bg-gray-50">
+              <span className="font-bold text-sm text-gray-800 truncate pr-2">LHDN Tax Receipt Proof</span>
+              <div className="flex items-center gap-1.5">
+                {viewingReceiptItem.receiptImage && (
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadJpg(viewingReceiptItem.receiptImage, `tax_${viewingReceiptItem.year}_${viewingReceiptItem.date}_p1.jpg`)}
+                    className="flex items-center gap-1 px-2 py-1 bg-emerald-600 text-white text-xs font-semibold rounded-lg"
+                  >
+                    <Download size={12} /> JPG
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const w = window.open('', '_blank');
+                    if (!w) return;
+                    const imgs = [viewingReceiptItem.receiptImage, viewingReceiptItem.receiptImage2].filter(Boolean) as string[];
+                    const gridStyle = imgs.length > 1
+                      ? 'display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start;'
+                      : 'text-align:center;';
+                    const imgsHtml = `<div style="${gridStyle}">${imgs
+                      .map((src: string, i: number) => `<div><p style="font-size:11px;color:#555;margin:0 0 4px;">Photo ${i + 1}</p><img src="${src}" /></div>`)
+                      .join('')}</div>`;
+                    w.document.write(`<!DOCTYPE html><html><head><title>Tax Receipt - ${viewingReceiptItem.date}</title><style>
+                      @page{size:A4 portrait;margin:12mm;}
+                      *{box-sizing:border-box;}
+                      html,body{margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,sans-serif;color:#111;}
+                      .sheet{width:100%;max-height:270mm;overflow:hidden;page-break-inside:avoid;break-inside:avoid;}
+                      h2{margin:0 0 8px;font-size:16px;}
+                      table{width:100%;border-collapse:collapse;margin-bottom:10px;}
+                      td{padding:4px 8px;border:1px solid #d1d5db;font-size:11px;}
+                      img{max-width:100%;max-height:195mm;width:auto;height:auto;object-fit:contain;border:1px solid #ccc;border-radius:4px;display:block;margin:0 auto;}
+                    </style></head><body><div class="sheet"><h2>LHDN Tax Relief Receipt Proof (YA ${viewingReceiptItem.year})</h2><table><tr><td><strong>Date</strong></td><td>${viewingReceiptItem.date}</td><td><strong>Amount</strong></td><td><strong>RM ${viewingReceiptItem.amount.toFixed(2)}</strong></td></tr><tr><td><strong>Category</strong></td><td>${viewingReceiptItem.category}</td><td><strong>Receipt #</strong></td><td>${viewingReceiptItem.receiptNumber || '-'}</td></tr><tr><td><strong>Description</strong></td><td>${viewingReceiptItem.description}</td><td><strong>E-Invoice</strong></td><td>${viewingReceiptItem.hasEInvoice ? 'Yes' : 'No'}</td></tr></table>${imgsHtml}</div><script>window.onload=function(){window.print();}</script></body></html>`);
+                    w.document.close();
+                  }}
+                  className="flex items-center gap-1 px-2 py-1 bg-ios-blue text-white text-xs font-semibold rounded-lg"
+                >
+                  <Printer size={12} /> Print
+                </button>
+                <button type="button" onClick={() => setViewingReceiptItem(null)} className="p-1 text-gray-400 hover:text-gray-600">
+                  <X size={20} />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 overflow-y-auto space-y-3">
+              <div className="text-xs bg-gray-50 p-2.5 rounded-lg border border-gray-100 space-y-1">
+                <div className="flex justify-between"><span className="text-gray-500">YA Year:</span><span className="font-semibold">{viewingReceiptItem.year}</span></div>
+                <div className="flex justify-between"><span className="text-gray-500">Date:</span><span className="font-semibold">{viewingReceiptItem.date}</span></div>
+                <div className="flex justify-between"><span className="text-gray-500">Category:</span><span className="font-semibold">{viewingReceiptItem.category}</span></div>
+                <div className="flex justify-between"><span className="text-gray-500">Description:</span><span className="font-semibold">{viewingReceiptItem.description}</span></div>
+                <div className="flex justify-between"><span className="text-gray-500">Amount:</span><span className="font-bold text-gray-900">RM {viewingReceiptItem.amount.toFixed(2)}</span></div>
+                {viewingReceiptItem.receiptNumber && <div className="flex justify-between"><span className="text-gray-500">Receipt #:</span><span className="font-semibold">{viewingReceiptItem.receiptNumber}</span></div>}
+              </div>
+              {viewingReceiptItem.receiptImage && (
+                <div className="space-y-1">
+                  <span className="text-[11px] font-semibold text-gray-500">Photo 1</span>
+                  <img src={viewingReceiptItem.receiptImage} alt="Tax receipt 1" className="w-full rounded-lg border border-gray-200" />
+                </div>
+              )}
+              {viewingReceiptItem.receiptImage2 && (
+                <div className="space-y-1 pt-2 border-t border-gray-100">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-gray-500">Photo 2</span>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadJpg(viewingReceiptItem.receiptImage2, `tax_${viewingReceiptItem.year}_${viewingReceiptItem.date}_p2.jpg`)}
+                      className="text-[11px] text-emerald-700 font-semibold flex items-center gap-1"
+                    >
+                      <Download size={11} /> Download JPG 2
+                    </button>
+                  </div>
+                  <img src={viewingReceiptItem.receiptImage2} alt="Tax receipt 2" className="w-full rounded-lg border border-gray-200" />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* --- CROP & ENHANCE MODAL --- */}
+      {cropSession && (
+        <ReceiptCropModal
+          imageSrc={cropSession.src}
+          title={cropSession.target.endsWith('2') ? 'Crop Photo 2' : 'Crop Receipt Photo 1'}
+          onCancel={() => setCropSession(null)}
+          onConfirm={(cropped) => {
+            const target = cropSession.target;
+            setCropSession(null);
+            if (target === 'manual1') setManualReceiptImage(cropped);
+            else if (target === 'manual2') setManualReceiptImage2(cropped);
+            else if (target === 'edit1' && editingItem) setEditingItem({ ...editingItem, receiptImage: cropped });
+            else if (target === 'edit2' && editingItem) setEditingItem({ ...editingItem, receiptImage2: cropped });
+          }}
+        />
       )}
     </div>
   );

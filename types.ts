@@ -12,6 +12,8 @@ export interface Transaction {
   isExcludedFromBalance?: boolean; // New: For "Recording Only" items
   receiptNumber?: string; // New: For tax sync
   hasEInvoice?: boolean; // New: For tax sync
+  receiptImage?: string; // Compressed JPEG data URL (kept only when tax relief applies)
+  receiptImage2?: string; // Optional 2nd page / official receipt photo
 }
 
 export interface ContributionDetail {
@@ -109,6 +111,8 @@ export interface TaxReliefItem {
   receiptNumber?: string;
   hasEInvoice: boolean;
   fromExpenses?: boolean; // To distinguish synced items
+  receiptImage?: string; // Compressed JPEG data URL for LHDN audit proof
+  receiptImage2?: string; // Optional 2nd page / official receipt photo
 }
 
 export interface FixedDeposit {
@@ -185,6 +189,29 @@ export const getLocalMonthStr = (d: Date = new Date()): string => {
   const year = d.getFullYear();
   const month = String(d.getMonth() + 1).padStart(2, '0');
   return `${year}-${month}`;
+};
+
+export const compressReceiptImage = async (file: File, maxDim = 1400, quality = 0.75): Promise<string> => {
+  const img = new Image();
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('Failed to load image'));
+      img.src = objectUrl;
+    });
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(img.width * scale);
+    canvas.height = Math.round(img.height * scale);
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    }
+    return canvas.toDataURL('image/jpeg', quality);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 };
 
 export const INCOME_CATEGORIES = [

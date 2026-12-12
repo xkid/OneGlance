@@ -1021,6 +1021,20 @@ export const StatsView: React.FC = () => {
                 <p className={`text-xs rounded-lg px-2.5 py-1.5 border ${lastBackup ? 'text-emerald-700 bg-emerald-50 border-emerald-100' : 'text-amber-700 bg-amber-50 border-amber-100'}`}>
                   Last backup exported: <span className="font-semibold">{lastBackup || 'Never (in this browser)'}</span>
                 </p>
+                {(() => {
+                  const imgs = [
+                    ...data.transactions.filter(t => t.receiptImage).map(t => t.receiptImage!),
+                    ...data.transactions.filter(t => t.receiptImage2).map(t => t.receiptImage2!),
+                    ...data.taxItems.filter(t => t.receiptImage).map(t => t.receiptImage!),
+                    ...data.taxItems.filter(t => t.receiptImage2).map(t => t.receiptImage2!)
+                  ];
+                  const approxMB = (imgs.reduce((s, img) => s + img.length * 0.75, 0) / (1024 * 1024)).toFixed(2);
+                  return (
+                    <p className="text-xs text-gray-500 bg-gray-50 border border-gray-100 rounded-lg px-2.5 py-1.5">
+                      LHDN tax receipts stored: <span className="font-semibold text-gray-800">{imgs.length}</span> (~{approxMB} MB, included in JSON backup)
+                    </p>
+                  );
+                })()}
                 
                 <Button onClick={handleExportJSON} variant="secondary" className="w-full flex justify-center items-center gap-2">
                     <FileDown size={18} /> Export Full Backup (JSON)
