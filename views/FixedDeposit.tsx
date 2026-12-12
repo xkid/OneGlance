@@ -1,10 +1,27 @@
 
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import { FixedDeposit, FDMaturityLog } from '../types';
+import { FixedDeposit, FDMaturityLog, getLocalDateStr } from '../types';
 import { Card, Button, Input, Badge } from '../components/Shared';
-import { searchFDPromotions } from '../services/geminiService';
-import { Plus, Trash2, Calendar, Download, Edit2, Search, Sparkles, X, Save, TrendingUp, DollarSign, CheckCircle, ChevronLeft, ChevronRight, RefreshCw, LogOut, ArrowRightCircle } from 'lucide-react';
+import { Plus, Trash2, Calendar, Download, Edit2, Calculator, X, Save, TrendingUp, CheckCircle, ChevronLeft, ChevronRight, RefreshCw, LogOut } from 'lucide-react';
+
+const addMonthsLocal = (dateStr: string, months: number): string => {
+  const [y, m, d] = (dateStr || getLocalDateStr()).split('-').map(Number);
+  const target = new Date(y, m - 1 + months, d);
+  // Handle end-of-month overflow (e.g. Jan 31 + 1M -> Feb 28)
+  if (target.getMonth() !== ((m - 1 + months) % 12 + 12) % 12) {
+    target.setDate(0);
+  }
+  return getLocalDateStr(target);
+};
+
+const getDaysRemaining = (endDateStr: string): number => {
+  const [y, m, d] = endDateStr.split('-').map(Number);
+  const end = new Date(y, m - 1, d);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.ceil((end.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+};
 
 export const FixedDepositView: React.FC = () => {
   const { data, addFixedDeposit, updateFixedDeposit, deleteFixedDeposit, collectFixedDeposit, exportDataCSV } = useApp();
@@ -14,11 +31,12 @@ export const FixedDepositView: React.FC = () => {
   const [showPromoModal, setShowPromoModal] = useState(false);
   const [showCollectModal, setShowCollectModal] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [bankFilter, setBankFilter] = useState<string>('All');
   
   // Form State
   const [bank, setBank] = useState('');
   const [slipNumber, setSlipNumber] = useState('');
-  const [startDate, setStartDate] = useState(new Date().toISOString().split('T')[0]);
+  const [startDate, setStartDate] = useState(getLocalDateStr());
   const [endDate, setEndDate] = useState(''); // Maturity
   const [rate, setRate] = useState('');
   const [principal, setPrincipal] = useState('');
@@ -26,7 +44,7 @@ export const FixedDepositView: React.FC = () => {
 
   // Collect/Maturity State
   const [collectItem, setCollectItem] = useState<FixedDeposit | null>(null);
-  const [collectDate, setCollectDate] = useState(new Date().toISOString().split('T')[0]);
+  const [collectDate, setCollectDate] = useState(getLocalDateStr());
   const [finalInterest, setFinalInterest] = useState('');
   
   // Renewal State
@@ -36,9 +54,12 @@ export const FixedDepositView: React.FC = () => {
   const [renewEndDate, setRenewEndDate] = useState('');
   const [includeInterest, setIncludeInterest] = useState(false);
 
-  // Promo State
-  const [isSearching, setIsSearching] = useState(false);
-  const [promoResult, setPromoResult] = useState('');
+  // FD Rate Comparison Calculator State
+  const [calcPrincipal, setCalcPrincipal] = useState('10000');
+  const [calcRateA, setCalcRateA] = useState('3.85');
+  const [calcMonthsA, setCalcMonthsA] = useState('6');
+  const [calcRateB, setCalcRateB] = useState('4.05');
+  const [calcMonthsB, setCalcMonthsB] = useState('12');
 
   // Calendar View State
   const [calDate, setCalDate] = useState(new Date());
@@ -78,7 +99,7 @@ export const FixedDepositView: React.FC = () => {
   const resetForm = () => {
       setBank('');
       setSlipNumber('');
-      setStartDate(new Date().toISOString().split('T')[0]);
+      setStartDate(getLocalDateStr());
       setEndDate('');
       setRate('');
       setPrincipal('');
@@ -124,7 +145,7 @@ export const FixedDepositView: React.FC = () => {
   const initiateCollection = (fd: FixedDeposit) => {
       setCollectItem(fd);
       const projected = calculateProjectedInterest(fd.principal, fd.rate, fd.startDate, fd.endDate);
-      const today = new Date().toISOString().split('T')[0];
+      const today = getLocalDateStr();
       
       // Default to Renewal
       setCollectionAction('renew');
@@ -216,16 +237,8 @@ export const FixedDepositView: React.FC = () => {
       document.body.removeChild(link);
   };
 
-  const handleFindRates = async () => {
-      setIsSearching(true);
+  const handleOpenRateCalc = () => {
       setShowPromoModal(true);
-      const result = await searchFDPromotions();
-      if (result) {
-          setPromoResult(result.rawText);
-      } else {
-          setPromoResult("Could not fetch promotions at this time.");
-      }
-      setIsSearching(false);
   };
   
   const handleDownloadCSV = () => {
@@ -242,10 +255,24 @@ export const FixedDepositView: React.FC = () => {
   // --- DATA DERIVATIONS ---
   // Active Sorted by maturity
   const sortedFDs = useMemo(() => {
-      return [...data.fixedDeposits].sort((a,b) => a.endDate.localeCompare(b.endDate));
+      return [...data.fixedDeposits]
+        .filter(fd => bankFilter === 'All' || fd.bank === bankFilter)
+        .sort((a,b) => a.endDate.localeCompare(b.endDate));
+  }, [data.fixedDeposits, bankFilter]);
+
+  const bankBreakdown = useMemo(() => {
+      const map: Record<string, number> = {};
+      data.fixedDeposits.forEach(fd => {
+          map[fd.bank] = (map[fd.bank] || 0) + fd.principal;
+      });
+      return Object.entries(map).sort((a, b) => b[1] - a[1]);
   }, [data.fixedDeposits]);
 
   const totalPrincipal = data.fixedDeposits.reduce((sum, fd) => sum + fd.principal, 0);
+  const totalProjectedInterest = data.fixedDeposits.reduce(
+      (sum, fd) => sum + calculateProjectedInterest(fd.principal, fd.rate, fd.startDate, fd.endDate),
+      0
+  );
 
   // History Filtered by Year
   const historyLogs = useMemo(() => {
@@ -312,8 +339,8 @@ export const FixedDepositView: React.FC = () => {
        <div className="flex justify-between items-center">
         <h1 className="text-2xl font-bold text-gray-900">Fixed Deposits</h1>
         <div className="flex gap-2">
-            <button onClick={handleFindRates} className="p-2 bg-blue-100 rounded-full text-blue-600 animate-pulse-slow">
-                <Sparkles size={20} />
+            <button onClick={handleOpenRateCalc} className="p-2 bg-blue-100 rounded-full text-blue-600" title="FD Rate Calculator">
+                <Calculator size={20} />
             </button>
             <button onClick={handleDownloadCSV} className="p-2 bg-gray-100 rounded-full text-gray-600">
                 <Download size={20} />
@@ -334,8 +361,35 @@ export const FixedDepositView: React.FC = () => {
             <Card className="bg-gradient-to-r from-emerald-600 to-teal-600 text-white">
                 <p className="text-emerald-100 text-xs uppercase">Total Principal Deposited</p>
                 <p className="text-3xl font-bold mt-1">{totalPrincipal.toLocaleString()}</p>
-                <p className="text-xs text-emerald-100 mt-2">{data.fixedDeposits.length} Active Certificates</p>
+                <div className="flex justify-between items-center mt-2 text-xs text-emerald-100">
+                  <span>{data.fixedDeposits.length} Active Certificates</span>
+                  <span className="font-semibold text-white bg-white/15 px-2 py-0.5 rounded">
+                    +{totalProjectedInterest.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})} Est. Interest
+                  </span>
+                </div>
             </Card>
+
+            {bankBreakdown.length > 0 && (
+              <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                <button
+                  type="button"
+                  onClick={() => setBankFilter('All')}
+                  className={`px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap border ${bankFilter === 'All' ? 'bg-ios-blue text-white border-ios-blue' : 'bg-white text-gray-600 border-gray-200'}`}
+                >
+                  All Banks
+                </button>
+                {bankBreakdown.map(([bName, bTotal]) => (
+                  <button
+                    key={bName}
+                    type="button"
+                    onClick={() => setBankFilter(bName)}
+                    className={`px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap border ${bankFilter === bName ? 'bg-ios-blue text-white border-ios-blue' : 'bg-white text-gray-600 border-gray-200'}`}
+                  >
+                    {bName}: {bTotal.toLocaleString()}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <div className="flex justify-between items-center px-1">
                 <h3 className="font-semibold text-gray-700">Certificates</h3>
@@ -348,11 +402,14 @@ export const FixedDepositView: React.FC = () => {
                 {sortedFDs.length === 0 && <p className="text-gray-400 text-center py-8">No active fixed deposits.</p>}
                 {sortedFDs.map(fd => {
                     const maturityVal = calculateMaturity(fd.principal, fd.rate, fd.startDate, fd.endDate);
-                    const isMatured = new Date(fd.endDate) <= new Date();
+                    const daysLeft = getDaysRemaining(fd.endDate);
+                    const isMatured = daysLeft <= 0;
+                    const isMaturingSoon = daysLeft > 0 && daysLeft <= 14;
 
                     return (
                         <div key={fd.id} className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 relative overflow-hidden">
                             {isMatured && <div className="absolute top-0 right-0 bg-red-500 text-white text-[10px] px-2 py-0.5 rounded-bl-lg font-bold">MATURED</div>}
+                            {isMaturingSoon && <div className="absolute top-0 right-0 bg-amber-500 text-white text-[10px] px-2 py-0.5 rounded-bl-lg font-bold">MATURING SOON ({daysLeft}d)</div>}
                             
                             <div className="flex justify-between items-start mb-2">
                                 <div>
@@ -379,7 +436,9 @@ export const FixedDepositView: React.FC = () => {
                             <div className="bg-gray-50 p-2 rounded-lg flex justify-between items-center mb-3">
                                 <div className="text-xs text-gray-500">
                                     <span className="block text-[10px] uppercase">Matures On</span>
-                                    <span className={`font-medium ${isMatured ? 'text-red-500' : 'text-gray-700'}`}>{fd.endDate}</span>
+                                    <span className={`font-medium ${isMatured ? 'text-red-500' : isMaturingSoon ? 'text-amber-600' : 'text-gray-700'}`}>
+                                      {fd.endDate} {!isMatured && <span className="text-[10px] text-gray-400">({daysLeft}d left)</span>}
+                                    </span>
                                 </div>
                                 <button 
                                     onClick={() => handleAddToCalendar(fd)}
@@ -398,7 +457,7 @@ export const FixedDepositView: React.FC = () => {
                                 <button onClick={() => handleEdit(fd)} className="flex-1 py-1.5 text-xs font-medium text-gray-600 bg-gray-50 rounded hover:bg-gray-100 flex justify-center items-center gap-1">
                                     <Edit2 size={12}/> Edit
                                 </button>
-                                <button onClick={() => deleteFixedDeposit(fd.id)} className="flex-1 py-1.5 text-xs font-medium text-red-600 bg-red-50 rounded hover:bg-red-100 flex justify-center items-center gap-1">
+                                <button onClick={() => { if (window.confirm(`Delete FD "${fd.bank} (${fd.slipNumber})"?`)) deleteFixedDeposit(fd.id); }} className="flex-1 py-1.5 text-xs font-medium text-red-600 bg-red-50 rounded hover:bg-red-100 flex justify-center items-center gap-1">
                                     <Trash2 size={12}/> Delete
                                 </button>
                             </div>
@@ -462,9 +521,15 @@ export const FixedDepositView: React.FC = () => {
                       onChange={e => setHistoryYear(parseInt(e.target.value))}
                       className="bg-gray-100 rounded-lg px-2 py-1 text-sm font-semibold focus:outline-none"
                   >
-                      {Array.from({length: 5}, (_, i) => new Date().getFullYear() - 2 + i).map(y => (
-                          <option key={y} value={y}>{y}</option>
-                      ))}
+                      {(() => {
+                          const currentY = new Date().getFullYear();
+                          const maxY = Math.max(2050, currentY + 15);
+                          const years = [];
+                          for (let y = 2020; y <= maxY; y++) years.push(y);
+                          return years.map(y => (
+                              <option key={y} value={y}>{y}</option>
+                          ));
+                      })()}
                   </select>
               </div>
 
@@ -509,6 +574,21 @@ export const FixedDepositView: React.FC = () => {
                       <div className="grid grid-cols-2 gap-3">
                           <Input type="date" label="Start Date" value={startDate} onChange={e => setStartDate(e.target.value)}/>
                           <Input type="date" label="Maturity Date" value={endDate} onChange={e => setEndDate(e.target.value)}/>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-semibold text-gray-400 uppercase tracking-wider mb-1">Quick Tenure</span>
+                        <div className="flex gap-1.5">
+                          {[1, 3, 6, 9, 12].map(m => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setEndDate(addMonthsLocal(startDate, m))}
+                              className="flex-1 py-1 text-xs font-semibold bg-gray-100 hover:bg-blue-50 hover:text-ios-blue rounded-md text-gray-700"
+                            >
+                              {m}M
+                            </button>
+                          ))}
+                        </div>
                       </div>
                       <div className="grid grid-cols-2 gap-3">
                           <Input type="number" label="Principal Amount" value={principal} onChange={e => setPrincipal(e.target.value)}/>
@@ -635,6 +715,21 @@ export const FixedDepositView: React.FC = () => {
                                     onChange={e => setRenewEndDate(e.target.value)}
                                   />
                               </div>
+                              <div>
+                                <span className="block text-[10px] font-semibold text-gray-400 uppercase tracking-wider mb-1">Quick Renewal Tenure</span>
+                                <div className="flex gap-1.5">
+                                  {[1, 3, 6, 9, 12].map(m => (
+                                    <button
+                                      key={m}
+                                      type="button"
+                                      onClick={() => setRenewEndDate(addMonthsLocal(collectDate, m))}
+                                      className="flex-1 py-1 text-xs font-semibold bg-gray-100 hover:bg-blue-50 hover:text-ios-blue rounded-md text-gray-700"
+                                    >
+                                      {m}M
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
                               
                               <div className="bg-blue-50 p-2 rounded text-xs text-blue-700 flex items-start gap-2">
                                   <Calendar size={14} className="mt-0.5 flex-shrink-0"/>
@@ -672,30 +767,40 @@ export const FixedDepositView: React.FC = () => {
           </div>
       )}
 
-      {/* --- PROMO SEARCH MODAL --- */}
+      {/* --- FD RATE COMPARISON CALCULATOR MODAL --- */}
       {showPromoModal && (
           <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-              <div className="bg-white rounded-2xl w-full max-w-md h-[80vh] flex flex-col">
-                  <div className="p-4 border-b border-gray-100 font-bold text-center flex justify-between items-center bg-gray-50">
-                      <span className="flex items-center gap-2"><Sparkles size={16} className="text-purple-500"/> Best Rate Scout</span>
+              <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden flex flex-col">
+                  <div className="p-4 border-b border-gray-100 font-bold flex justify-between items-center bg-gray-50">
+                      <span className="flex items-center gap-2"><Calculator size={16} className="text-ios-blue"/> FD Rate Comparator</span>
                       <button onClick={() => setShowPromoModal(false)}><X size={20}/></button>
                   </div>
-                  <div className="flex-1 p-6 overflow-y-auto">
-                      {isSearching ? (
-                          <div className="flex flex-col items-center justify-center h-full space-y-4">
-                              <div className="w-10 h-10 border-4 border-blue-200 border-t-blue-600 rounded-full animate-spin"></div>
-                              <p className="text-gray-500 text-sm animate-pulse">Scouting top rates in Malaysia...</p>
+                  <div className="p-4 space-y-4">
+                      <Input label="Principal (MYR)" type="number" value={calcPrincipal} onChange={e => setCalcPrincipal(e.target.value)} />
+                      <div className="grid grid-cols-2 gap-3">
+                        <div className="bg-blue-50/60 p-3 rounded-xl border border-blue-100 space-y-2">
+                          <span className="text-xs font-bold text-blue-800 block">Option A</span>
+                          <Input label="Rate (%)" type="number" step="0.01" value={calcRateA} onChange={e => setCalcRateA(e.target.value)} className="bg-white mb-1" />
+                          <Input label="Months" type="number" value={calcMonthsA} onChange={e => setCalcMonthsA(e.target.value)} className="bg-white mb-1" />
+                          <div className="pt-1 border-t border-blue-100 text-xs">
+                            <span className="text-gray-500 block">Interest:</span>
+                            <span className="font-bold text-blue-700 text-sm">
+                              MYR {((parseFloat(calcPrincipal)||0) * ((parseFloat(calcRateA)||0)/100) * ((parseFloat(calcMonthsA)||0)/12)).toFixed(2)}
+                            </span>
                           </div>
-                      ) : (
-                          <div className="prose prose-sm prose-blue max-w-none">
-                              <div className="whitespace-pre-wrap font-sans text-gray-700 text-sm leading-relaxed">
-                                  {promoResult}
-                              </div>
+                        </div>
+                        <div className="bg-emerald-50/60 p-3 rounded-xl border border-emerald-100 space-y-2">
+                          <span className="text-xs font-bold text-emerald-800 block">Option B</span>
+                          <Input label="Rate (%)" type="number" step="0.01" value={calcRateB} onChange={e => setCalcRateB(e.target.value)} className="bg-white mb-1" />
+                          <Input label="Months" type="number" value={calcMonthsB} onChange={e => setCalcMonthsB(e.target.value)} className="bg-white mb-1" />
+                          <div className="pt-1 border-t border-emerald-100 text-xs">
+                            <span className="text-gray-500 block">Interest:</span>
+                            <span className="font-bold text-emerald-700 text-sm">
+                              MYR {((parseFloat(calcPrincipal)||0) * ((parseFloat(calcRateB)||0)/100) * ((parseFloat(calcMonthsB)||0)/12)).toFixed(2)}
+                            </span>
                           </div>
-                      )}
-                  </div>
-                  <div className="p-4 border-t border-gray-100 text-center text-xs text-gray-400">
-                      Results powered by Google Search & Gemini. Verify with bank directly.
+                        </div>
+                      </div>
                   </div>
               </div>
           </div>

@@ -11,7 +11,7 @@ const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884d8', '#82ca9d'
 export const StatsView: React.FC = () => {
   const { data, exportDataJSON, importData, captureFundSnapshot, resetData } = useApp();
   const [importStatus, setImportStatus] = useState<string>('');
-  const [moduleView, setModuleView] = useState<'expenses' | 'parent' | 'invest' | 'tax' | 'fd' | 'salary'>('expenses');
+  const [moduleView, setModuleView] = useState<'expenses' | 'parent' | 'tax' | 'fd' | 'salary'>('expenses');
   const [selectedHistoryYear, setSelectedHistoryYear] = useState<number>(new Date().getFullYear());
   const [selectedTaxYear, setSelectedTaxYear] = useState<number>(new Date().getFullYear());
   const [selectedShareCurrency, setSelectedShareCurrency] = useState<string>('All');
@@ -25,6 +25,7 @@ export const StatsView: React.FC = () => {
   const [showResetModal, setShowResetModal] = useState(false);
   const [resetCode, setResetCode] = useState('');
   const [resetInput, setResetInput] = useState('');
+  const [lastBackup, setLastBackup] = useState<string | null>(() => localStorage.getItem('oneglance_last_backup'));
 
   // Auto-capture fund snapshot on mount (throttled to once per day via context logic check)
   useEffect(() => {
@@ -36,8 +37,9 @@ export const StatsView: React.FC = () => {
       const currentYear = new Date().getFullYear();
       const years = new Set<number>();
       
-      // Add default range (2021 to Current + 2)
-      for (let y = 2021; y <= currentYear + 2; y++) {
+      // Add default range (2021 to max(2050, Current + 15))
+      const maxYear = Math.max(2050, currentYear + 15);
+      for (let y = 2021; y <= maxYear; y++) {
           years.add(y);
       }
 
@@ -447,6 +449,9 @@ export const StatsView: React.FC = () => {
 
     a.download = `wealthtrack_backup_full_${timestamp}.json`;
     a.click();
+    const nowStr = now.toLocaleString();
+    localStorage.setItem('oneglance_last_backup', nowStr);
+    setLastBackup(nowStr);
   };
 
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -488,7 +493,6 @@ export const StatsView: React.FC = () => {
             {[
                 { id: 'expenses', icon: <Wallet size={16}/>, label: 'Expenses' },
                 { id: 'parent', icon: <Heart size={16}/>, label: 'Parent' },
-                { id: 'invest', icon: <TrendingUp size={16}/>, label: 'Invest' },
                 { id: 'fd', icon: <Landmark size={16}/>, label: 'FD' },
                 { id: 'salary', icon: <Banknote size={16}/>, label: 'Salary' },
                 { id: 'tax', icon: <FileText size={16}/>, label: 'Tax' },
@@ -638,7 +642,7 @@ export const StatsView: React.FC = () => {
         )}
 
         {/* --- VIEW: INVEST --- */}
-        {moduleView === 'invest' && (
+        {(moduleView as string) === 'invest' && (
             <div className="space-y-6">
                 <Card title="Share Performance">
                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-4 gap-2">
@@ -1014,6 +1018,9 @@ export const StatsView: React.FC = () => {
         <Card title="Data Management">
             <div className="space-y-4">
                 <p className="text-sm text-gray-500">Backup your data or transfer to another device.</p>
+                <p className={`text-xs rounded-lg px-2.5 py-1.5 border ${lastBackup ? 'text-emerald-700 bg-emerald-50 border-emerald-100' : 'text-amber-700 bg-amber-50 border-amber-100'}`}>
+                  Last backup exported: <span className="font-semibold">{lastBackup || 'Never (in this browser)'}</span>
+                </p>
                 
                 <Button onClick={handleExportJSON} variant="secondary" className="w-full flex justify-center items-center gap-2">
                     <FileDown size={18} /> Export Full Backup (JSON)

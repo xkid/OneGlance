@@ -1,6 +1,6 @@
 
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { AppData, Transaction, ParentCareLog, InvestmentItem, DividendLog, TaxReliefItem, SaleLog, FixedDeposit, FundSnapshot, PurchaseLog, SalaryLog, FDMaturityLog } from '../types';
+import { AppData, Transaction, ParentCareLog, InvestmentItem, DividendLog, TaxReliefItem, TaxYearConfig, SaleLog, FixedDeposit, FundSnapshot, PurchaseLog, SalaryLog, FDMaturityLog, EXPENSE_CATEGORIES, INCOME_CATEGORIES, PARENT_EXPENSE_CATEGORIES } from '../types';
 
 interface AppContextType {
   data: AppData;
@@ -8,6 +8,15 @@ interface AppContextType {
   updateTransaction: (t: Transaction) => void;
   deleteTransaction: (id: string) => void;
   updateParentLog: (log: ParentCareLog) => void;
+  addParentFund: (fundName: string) => void;
+  renameParentFund: (oldName: string, newName: string) => void;
+  deleteParentFund: (fundName: string) => void;
+  addParentExpenseCategory: (name: string) => void;
+  renameParentExpenseCategory: (oldName: string, newName: string) => void;
+  deleteParentExpenseCategory: (name: string) => void;
+  addTransactionCategory: (type: 'expense' | 'income', name: string) => void;
+  renameTransactionCategory: (type: 'expense' | 'income', oldName: string, newName: string) => void;
+  deleteTransactionCategory: (type: 'expense' | 'income', name: string) => void;
   addInvestment: (i: InvestmentItem) => void;
   updateInvestment: (i: InvestmentItem) => void;
   deleteInvestment: (id: string) => void;
@@ -18,6 +27,7 @@ interface AppContextType {
   addTaxItem: (t: TaxReliefItem) => void;
   updateTaxItem: (t: TaxReliefItem) => void;
   deleteTaxItem: (id: string) => void;
+  updateTaxYearConfig: (year: number, config: TaxYearConfig) => void;
   addFixedDeposit: (fd: FixedDeposit) => void;
   updateFixedDeposit: (fd: FixedDeposit) => void;
   deleteFixedDeposit: (id: string) => void;
@@ -33,6 +43,11 @@ interface AppContextType {
 const defaultData: AppData = {
   transactions: [],
   parentLogs: [],
+  parentFunds: ['General Balance', 'Kah Ho Balance'],
+  parentExpenseCategories: [...PARENT_EXPENSE_CATEGORIES],
+  expenseCategories: [...EXPENSE_CATEGORIES],
+  incomeCategories: [...INCOME_CATEGORIES],
+  taxConfigs: {},
   investments: [], 
   dividends: [],
   sales: [],
@@ -43,45 +58,141 @@ const defaultData: AppData = {
   salaryLogs: []
 };
 
+const DB_NAME = 'oneglance_db';
+const DB_VERSION = 1;
+const STORE_NAME = 'app_data';
+const DATA_KEY = 'main';
+
+const openDB = (): Promise<IDBDatabase> => {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+};
+
+const idbGet = async (): Promise<AppData | null> => {
+  try {
+    const db = await openDB();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.get(DATA_KEY);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (e) {
+    console.warn('IndexedDB read failed, falling back to localStorage', e);
+    return null;
+  }
+};
+
+const idbSet = async (value: AppData): Promise<void> => {
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.put(value, DATA_KEY);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+  } catch (e) {
+    console.warn('IndexedDB write failed', e);
+  }
+};
+
+const migrateParsedData = (parsed: any): AppData => {
+  const fundsSet = new Set<string>(['General Balance', 'Kah Ho Balance']);
+  if (Array.isArray(parsed.parentFunds)) {
+    parsed.parentFunds.forEach((f: string) => { if (f && f.trim()) fundsSet.add(f.trim()); });
+  }
+  if (parsed.parentLogs) {
+    parsed.parentLogs = parsed.parentLogs.map((log: any) => {
+      (log.contributionDetails || []).forEach((c: any) => {
+        if (c.source && c.source.trim()) fundsSet.add(c.source.trim());
+      });
+      (log.expenseDetails || []).forEach((e: any) => {
+        if (e.deductFrom && e.deductFrom.trim()) fundsSet.add(e.deductFrom.trim());
+      });
+      return {
+        ...log,
+        contributionDetails: log.contributionDetails || [],
+        expenseDetails: log.expenseDetails || (log.expenses > 0 ? [{ id: 'legacy', category: 'Others', amount: log.expenses, notes: 'Legacy Migration' }] : []),
+        bbfNotes: log.bbfNotes || (log.bbfNote ? { "General Balance": log.bbfNote } : {})
+      };
+    });
+  }
+  return {
+    transactions: parsed.transactions || [],
+    parentLogs: parsed.parentLogs || [],
+    parentFunds: Array.from(fundsSet),
+    parentExpenseCategories: Array.isArray(parsed.parentExpenseCategories) && parsed.parentExpenseCategories.length > 0
+      ? parsed.parentExpenseCategories
+      : [...PARENT_EXPENSE_CATEGORIES],
+    expenseCategories: Array.isArray(parsed.expenseCategories) && parsed.expenseCategories.length > 0
+      ? parsed.expenseCategories
+      : [...EXPENSE_CATEGORIES],
+    incomeCategories: Array.isArray(parsed.incomeCategories) && parsed.incomeCategories.length > 0
+      ? parsed.incomeCategories
+      : [...INCOME_CATEGORIES],
+    taxConfigs: parsed.taxConfigs || {},
+    investments: parsed.investments || [],
+    dividends: parsed.dividends || [],
+    sales: parsed.sales || [],
+    fundSnapshots: parsed.fundSnapshots || [],
+    taxItems: parsed.taxItems || [],
+    fixedDeposits: parsed.fixedDeposits || [],
+    fdMaturityLogs: parsed.fdMaturityLogs || [],
+    salaryLogs: parsed.salaryLogs || []
+  };
+};
+
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [data, setData] = useState<AppData>(defaultData);
+  const [isLoaded, setIsLoaded] = useState(false);
 
-  // Load from LocalStorage on mount
+  // Load from IndexedDB (with automatic one-time migration from localStorage) on mount
   useEffect(() => {
-    const stored = localStorage.getItem('wealthtrack_data');
-    if (stored) {
+    let active = true;
+    const loadData = async () => {
       try {
-        const parsed = JSON.parse(stored);
-        
-        // Migration: Ensure parent logs have contributionDetails, expenseDetails and bbfNotes
-        if (parsed.parentLogs) {
-            parsed.parentLogs = parsed.parentLogs.map((log: any) => ({
-                ...log,
-                contributionDetails: log.contributionDetails || [],
-                expenseDetails: log.expenseDetails || (log.expenses > 0 ? [{ id: 'legacy', category: 'Others', amount: log.expenses, notes: 'Legacy Migration' }] : []),
-                bbfNotes: log.bbfNotes || (log.bbfNote ? { "General Balance": log.bbfNote } : {})
-            }));
+        const storedIDB = await idbGet();
+        if (storedIDB && active) {
+          setData(migrateParsedData(storedIDB));
+          setIsLoaded(true);
+          return;
         }
-        // Migration: Ensure arrays exists
-        if (!parsed.sales) parsed.sales = [];
-        if (!parsed.fixedDeposits) parsed.fixedDeposits = [];
-        if (!parsed.fundSnapshots) parsed.fundSnapshots = [];
-        if (!parsed.salaryLogs) parsed.salaryLogs = [];
-        if (!parsed.fdMaturityLogs) parsed.fdMaturityLogs = [];
-
-        setData(parsed);
+        const storedLS = localStorage.getItem('wealthtrack_data');
+        if (storedLS && active) {
+          const parsed = JSON.parse(storedLS);
+          const migrated = migrateParsedData(parsed);
+          setData(migrated);
+          await idbSet(migrated);
+        }
       } catch (e) {
-        console.error("Failed to parse local storage", e);
+        console.error("Failed to load data", e);
+      } finally {
+        if (active) setIsLoaded(true);
       }
-    }
+    };
+    loadData();
+    return () => { active = false; };
   }, []);
 
-  // Save to LocalStorage on change
+  // Save to IndexedDB on change (only after initial load completes)
   useEffect(() => {
-    localStorage.setItem('wealthtrack_data', JSON.stringify(data));
-  }, [data]);
+    if (!isLoaded) return;
+    idbSet(data);
+  }, [data, isLoaded]);
 
   const addTransaction = (t: Transaction) => {
     setData(prev => ({ ...prev, transactions: [t, ...prev.transactions] }));
@@ -107,7 +218,119 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else {
         newLogs = [...prev.parentLogs, log];
       }
-      return { ...prev, parentLogs: newLogs };
+      // Also ensure any new sources used in this log are persisted in parentFunds
+      const fundsSet = new Set<string>(prev.parentFunds || ['General Balance', 'Kah Ho Balance']);
+      (log.contributionDetails || []).forEach(c => { if (c.source && c.source.trim()) fundsSet.add(c.source.trim()); });
+      (log.expenseDetails || []).forEach(e => { if (e.deductFrom && e.deductFrom.trim()) fundsSet.add(e.deductFrom.trim()); });
+      return { ...prev, parentLogs: newLogs, parentFunds: Array.from(fundsSet) };
+    });
+  };
+
+  const addParentFund = (fundName: string) => {
+    const trimmed = fundName.trim();
+    if (!trimmed) return;
+    setData(prev => {
+      const current = prev.parentFunds || ['General Balance', 'Kah Ho Balance'];
+      if (current.some(f => f.toLowerCase() === trimmed.toLowerCase())) return prev;
+      return { ...prev, parentFunds: [...current, trimmed] };
+    });
+  };
+
+  const renameParentFund = (oldName: string, newName: string) => {
+    const trimmed = newName.trim();
+    if (!trimmed || oldName === trimmed) return;
+    setData(prev => {
+      const current = prev.parentFunds || ['General Balance', 'Kah Ho Balance'];
+      const updatedFunds = Array.from(new Set(current.map(f => f === oldName ? trimmed : f)));
+      const updatedLogs = prev.parentLogs.map(log => ({
+        ...log,
+        contributionDetails: (log.contributionDetails || []).map(c =>
+          c.source === oldName ? { ...c, source: trimmed } : c
+        ),
+        expenseDetails: (log.expenseDetails || []).map(e =>
+          e.deductFrom === oldName ? { ...e, deductFrom: trimmed } : e
+        )
+      }));
+      return { ...prev, parentFunds: updatedFunds, parentLogs: updatedLogs };
+    });
+  };
+
+  const deleteParentFund = (fundName: string) => {
+    if (fundName === 'General Balance' || fundName === 'Kah Ho Balance') return;
+    setData(prev => ({
+      ...prev,
+      parentFunds: (prev.parentFunds || []).filter(f => f !== fundName)
+    }));
+  };
+
+  const addParentExpenseCategory = (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    setData(prev => {
+      const current = prev.parentExpenseCategories || [...PARENT_EXPENSE_CATEGORIES];
+      if (current.some(c => c.toLowerCase() === trimmed.toLowerCase())) return prev;
+      return { ...prev, parentExpenseCategories: [...current, trimmed] };
+    });
+  };
+
+  const renameParentExpenseCategory = (oldName: string, newName: string) => {
+    const trimmed = newName.trim();
+    if (!trimmed || oldName === trimmed) return;
+    setData(prev => {
+      const current = prev.parentExpenseCategories || [...PARENT_EXPENSE_CATEGORIES];
+      const updated = Array.from(new Set(current.map(c => c === oldName ? trimmed : c)));
+      const updatedLogs = prev.parentLogs.map(log => ({
+        ...log,
+        expenseDetails: (log.expenseDetails || []).map(e =>
+          e.category === oldName ? { ...e, category: trimmed } : e
+        )
+      }));
+      return { ...prev, parentExpenseCategories: updated, parentLogs: updatedLogs };
+    });
+  };
+
+  const deleteParentExpenseCategory = (name: string) => {
+    setData(prev => {
+      const current = prev.parentExpenseCategories || [...PARENT_EXPENSE_CATEGORIES];
+      if (current.length <= 1) return prev;
+      return { ...prev, parentExpenseCategories: current.filter(c => c !== name) };
+    });
+  };
+
+  const addTransactionCategory = (type: 'expense' | 'income', name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    setData(prev => {
+      const key = type === 'expense' ? 'expenseCategories' : 'incomeCategories';
+      const fallback = type === 'expense' ? EXPENSE_CATEGORIES : INCOME_CATEGORIES;
+      const current = prev[key] || [...fallback];
+      if (current.some(c => c.toLowerCase() === trimmed.toLowerCase())) return prev;
+      return { ...prev, [key]: [...current, trimmed] };
+    });
+  };
+
+  const renameTransactionCategory = (type: 'expense' | 'income', oldName: string, newName: string) => {
+    const trimmed = newName.trim();
+    if (!trimmed || oldName === trimmed) return;
+    setData(prev => {
+      const key = type === 'expense' ? 'expenseCategories' : 'incomeCategories';
+      const fallback = type === 'expense' ? EXPENSE_CATEGORIES : INCOME_CATEGORIES;
+      const current = prev[key] || [...fallback];
+      const updated = Array.from(new Set(current.map(c => c === oldName ? trimmed : c)));
+      const updatedTx = prev.transactions.map(t =>
+        t.type === type && t.category === oldName ? { ...t, category: trimmed } : t
+      );
+      return { ...prev, [key]: updated, transactions: updatedTx };
+    });
+  };
+
+  const deleteTransactionCategory = (type: 'expense' | 'income', name: string) => {
+    setData(prev => {
+      const key = type === 'expense' ? 'expenseCategories' : 'incomeCategories';
+      const fallback = type === 'expense' ? EXPENSE_CATEGORIES : INCOME_CATEGORIES;
+      const current = prev[key] || [...fallback];
+      if (current.length <= 1) return prev;
+      return { ...prev, [key]: current.filter(c => c !== name) };
     });
   };
 
@@ -272,6 +495,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setData(prev => ({ ...prev, taxItems: prev.taxItems.filter(t => t.id !== id) }));
   };
 
+  const updateTaxYearConfig = (year: number, config: TaxYearConfig) => {
+    setData(prev => ({
+      ...prev,
+      taxConfigs: {
+        ...(prev.taxConfigs || {}),
+        [year]: config
+      }
+    }));
+  };
+
   const addFixedDeposit = (fd: FixedDeposit) => {
     setData(prev => ({ ...prev, fixedDeposits: [...prev.fixedDeposits, fd] }));
   };
@@ -355,24 +588,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const importData = (jsonString: string): boolean => {
     try {
       const parsed = JSON.parse(jsonString);
-      // Basic validation
-      if (parsed.transactions && parsed.investments) {
-        // Migration safety
-        if (parsed.parentLogs) {
-            parsed.parentLogs = parsed.parentLogs.map((log: any) => ({
-                ...log,
-                contributionDetails: log.contributionDetails || [],
-                expenseDetails: log.expenseDetails || (log.expenses > 0 ? [{ id: 'legacy', category: 'Others', amount: log.expenses, notes: 'Legacy Migration' }] : []),
-                bbfNotes: log.bbfNotes || (log.bbfNote ? { "General Balance": log.bbfNote } : {})
-            }));
-        }
-        if (!parsed.sales) parsed.sales = [];
-        if (!parsed.fixedDeposits) parsed.fixedDeposits = [];
-        if (!parsed.fundSnapshots) parsed.fundSnapshots = [];
-        if (!parsed.salaryLogs) parsed.salaryLogs = [];
-        if (!parsed.fdMaturityLogs) parsed.fdMaturityLogs = [];
-        
-        setData(parsed);
+      if (parsed.transactions) {
+        setData(migrateParsedData(parsed));
         return true;
       }
       return false;
@@ -463,10 +680,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   return (
     <AppContext.Provider value={{ 
-      data, addTransaction, updateTransaction, deleteTransaction, updateParentLog, 
+      data, addTransaction, updateTransaction, deleteTransaction, updateParentLog, addParentFund, renameParentFund, deleteParentFund, addParentExpenseCategory, renameParentExpenseCategory, deleteParentExpenseCategory, addTransactionCategory, renameTransactionCategory, deleteTransactionCategory,
       addInvestment, updateInvestment, deleteInvestment, recordInvestmentSale, updateInvestmentPrice, addDividend, 
       captureFundSnapshot,
-      addTaxItem, updateTaxItem, deleteTaxItem, 
+      addTaxItem, updateTaxItem, deleteTaxItem, updateTaxYearConfig, 
       addFixedDeposit, updateFixedDeposit, deleteFixedDeposit, collectFixedDeposit,
       addSalaryLog, deleteSalaryLog,
       resetData,

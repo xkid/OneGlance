@@ -3,14 +3,13 @@ import React, { useState, useEffect } from 'react';
 import { AppProvider } from './context/AppContext';
 import { ExpensesView } from './views/Expenses';
 import { ParentCareView } from './views/ParentCare';
-import { InvestmentsView } from './views/Investments';
 import { TaxView } from './views/Tax';
 import { StatsView } from './views/Stats';
 import { FixedDepositView } from './views/FixedDeposit';
-import { Wallet, Heart, TrendingUp, FileText, PieChart, Landmark } from 'lucide-react';
+import { Wallet, Heart, FileText, PieChart, Landmark } from 'lucide-react';
 
 const App: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'expenses' | 'parent' | 'invest' | 'fd' | 'tax' | 'stats'>('expenses');
+  const [activeTab, setActiveTab] = useState<'expenses' | 'parent' | 'fd' | 'tax' | 'stats'>('expenses');
 
   // iOS Icon Fix: Generates multiple PNG sizes from SVG client-side for "Add to Home Screen" support
   useEffect(() => {
@@ -88,7 +87,6 @@ const App: React.FC = () => {
     switch (activeTab) {
       case 'expenses': return <ExpensesView />;
       case 'parent': return <ParentCareView />;
-      case 'invest': return <InvestmentsView />;
       case 'fd': return <FixedDepositView />;
       case 'tax': return <TaxView />;
       case 'stats': return <StatsView />;
@@ -111,8 +109,8 @@ const App: React.FC = () => {
           </main>
 
           {/* Bottom Navigation */}
-          <div className="fixed bottom-0 w-full max-w-md bg-white/90 backdrop-blur-lg border-t border-gray-200 pb-safe pt-2 px-2 z-30 overflow-x-auto no-scrollbar">
-            <div className="flex justify-between items-end pb-4 min-w-[350px]">
+          <div className="fixed bottom-0 w-full max-w-md bg-white/90 backdrop-blur-lg border-t border-gray-200 pb-safe pt-2 px-4 z-30">
+            <div className="flex justify-around items-end pb-4">
               <NavBtn 
                 active={activeTab === 'expenses'} 
                 onClick={() => setActiveTab('expenses')} 
@@ -126,12 +124,6 @@ const App: React.FC = () => {
                 label="Parent" 
               />
               <NavBtn 
-                active={activeTab === 'invest'} 
-                onClick={() => setActiveTab('invest')} 
-                icon={<TrendingUp size={24} />} 
-                label="Invest" 
-              />
-               <NavBtn 
                 active={activeTab === 'fd'} 
                 onClick={() => setActiveTab('fd')} 
                 icon={<Landmark size={24} />} 

@@ -1,16 +1,27 @@
 
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import { SIBLINGS, ContributionDetail, PARENT_EXPENSE_CATEGORIES, ParentExpenseDetail, SHARERS_LIST } from '../types';
+import { SIBLINGS, ContributionDetail, PARENT_EXPENSE_CATEGORIES, ParentExpenseDetail, SHARERS_LIST, getLocalDateStr, getLocalMonthStr } from '../types';
 import { Card, Button, Input, Select, Badge } from '../components/Shared';
-import { Save, ChevronLeft, ChevronRight, Download, Plus, Trash2, Wallet, ArrowRight, ArrowDown, Users, Edit2, Calendar, Filter, X } from 'lucide-react';
+import { Save, ChevronLeft, ChevronRight, Download, Plus, Trash2, Wallet, ArrowRight, ArrowDown, Users, Edit2, Calendar, Filter, X, FolderPlus } from 'lucide-react';
 
 export const ParentCareView: React.FC = () => {
-  const { data, updateParentLog, exportDataCSV, addTransaction } = useApp();
-  const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7));
+  const { data, updateParentLog, addParentFund, renameParentFund, deleteParentFund, addParentExpenseCategory, renameParentExpenseCategory, deleteParentExpenseCategory, exportDataCSV, addTransaction } = useApp();
+  const [selectedMonth, setSelectedMonth] = useState(getLocalMonthStr());
+
+  // New Fund Modal/Inline State
+  const [showNewFundInput, setShowNewFundInput] = useState(false);
+  const [newFundName, setNewFundName] = useState('');
+
+  // Manage Parent Expense Categories State
+  const [showManageParentCats, setShowManageParentCats] = useState(false);
+  const [newParentCatName, setNewParentCatName] = useState('');
+  const parentCategories = data.parentExpenseCategories && data.parentExpenseCategories.length > 0
+    ? data.parentExpenseCategories
+    : PARENT_EXPENSE_CATEGORIES;
 
   // Expense Form State
-  const [expenseDate, setExpenseDate] = useState(new Date().toISOString().split('T')[0]);
+  const [expenseDate, setExpenseDate] = useState(getLocalDateStr());
   const [expenseCategory, setExpenseCategory] = useState(PARENT_EXPENSE_CATEGORIES[0]);
   const [customExpenseCategory, setCustomExpenseCategory] = useState(''); // Free text for 'Others'
   const [expenseAmount, setExpenseAmount] = useState('');
@@ -27,9 +38,9 @@ export const ParentCareView: React.FC = () => {
   const [deductShareOnly, setDeductShareOnly] = useState(false);
   
   // Contribution Form State
-  const [contribDate, setContribDate] = useState(new Date().toISOString().split('T')[0]);
+  const [contribDate, setContribDate] = useState(getLocalDateStr());
   const [addSibName, setAddSibName] = useState('');
-  const [addSibSource, setAddSibSource] = useState('');
+  const [addSibSource, setAddSibSource] = useState('General Balance');
   const [addSibAmount, setAddSibAmount] = useState('');
   const [editingContribId, setEditingContribId] = useState<string | null>(null);
   
@@ -57,9 +68,9 @@ export const ParentCareView: React.FC = () => {
     setTempExpenses(currentLog?.expenseDetails || []);
     // Initialize BBF Notes map, falling back to empty object
     setBbfNotesMap(currentLog?.bbfNotes || {});
-    // Reset dates to today
-    setContribDate(new Date().toISOString().split('T')[0]);
-    setExpenseDate(new Date().toISOString().split('T')[0]);
+    // Reset dates to today (local time)
+    setContribDate(getLocalDateStr());
+    setExpenseDate(getLocalDateStr());
     resetExpenseForm();
     resetContribForm();
   }, [currentLog, selectedMonth]);
@@ -78,27 +89,43 @@ export const ParentCareView: React.FC = () => {
   const resetContribForm = () => {
       setAddSibAmount('');
       setAddSibName('');
-      setAddSibSource('');
+      setAddSibSource(accountFilter !== 'All' ? accountFilter : 'General Balance');
       setEditingContribId(null);
   };
 
-  // Derive unique sources for dropdown (used for both Deduct From and Filter)
+  // Derive ALL unique fund categories across ALL months + persistent parentFunds
   const availableAccounts = useMemo(() => {
-      const sources = new Set<string>();
-      sources.add('General Balance');
-      sources.add('Kah Ho Balance');
-      
-      // Add sources from history if needed, or just current month input
+      const sources = new Set<string>(['General Balance', 'Kah Ho Balance']);
+      (data.parentFunds || []).forEach(f => {
+          if (f && f.trim()) sources.add(f.trim());
+      });
+      // Scan ALL months in parentLogs (not just current month!)
+      data.parentLogs.forEach(log => {
+          (log.contributionDetails || []).forEach(c => {
+              if (c.source && c.source.trim()) sources.add(c.source.trim());
+          });
+          (log.expenseDetails || []).forEach(e => {
+              if (e.deductFrom && e.deductFrom.trim()) sources.add(e.deductFrom.trim());
+          });
+      });
       tempContributions.forEach(c => {
-          if (c.source) sources.add(c.source);
+          if (c.source && c.source.trim()) sources.add(c.source.trim());
       });
-      // Add deduction sources found in expenses
       tempExpenses.forEach(e => {
-          if (e.deductFrom) sources.add(e.deductFrom);
+          if (e.deductFrom && e.deductFrom.trim()) sources.add(e.deductFrom.trim());
       });
-      
       return Array.from(sources);
-  }, [tempContributions, tempExpenses]);
+  }, [data.parentFunds, data.parentLogs, tempContributions, tempExpenses]);
+
+  const handleCreateNewFund = () => {
+      const trimmed = newFundName.trim();
+      if (!trimmed) return;
+      addParentFund(trimmed);
+      setAddSibSource(trimmed);
+      setDeductFrom(trimmed);
+      setNewFundName('');
+      setShowNewFundInput(false);
+  };
 
   // Calculate Balance Brought Forward (from all previous months)
   // Filtered by Account if selected
@@ -163,6 +190,20 @@ export const ParentCareView: React.FC = () => {
   }, 0);
 
   const balanceCarriedForward = bbf + totalContributions - totalExpenses;
+
+  // Per-fund carried forward summary for All Accounts view
+  const perFundBalances = useMemo(() => {
+      return availableAccounts.map(acc => {
+          const accBbf = calculateBalance(selectedMonth, acc);
+          const accContrib = tempContributions
+              .filter(c => (acc === 'General Balance' && !c.source) || c.source === acc)
+              .reduce((s, c) => s + c.amount, 0);
+          const accExp = tempExpenses
+              .filter(e => (acc === 'General Balance' && !e.deductFrom) || e.deductFrom === acc)
+              .reduce((s, e) => s + (e.deductShareOnly && e.shareCount && e.shareCount > 0 ? e.amount / e.shareCount : e.amount), 0);
+          return { name: acc, balance: accBbf + accContrib - accExp };
+      });
+  }, [availableAccounts, selectedMonth, data.parentLogs, tempContributions, tempExpenses]);
 
   // Generic Save Helper
   const saveChanges = (newContribs: ContributionDetail[], newExpenses: ParentExpenseDetail[], newBbfNotes: Record<string, string>) => {
@@ -306,8 +347,8 @@ export const ParentCareView: React.FC = () => {
   };
 
   const handleEditExpense = (e: ParentExpenseDetail) => {
-      // Check if category is in standard list
-      if (PARENT_EXPENSE_CATEGORIES.includes(e.category)) {
+      // Check if category is in list
+      if (parentCategories.includes(e.category)) {
           setExpenseCategory(e.category);
           setCustomExpenseCategory('');
       } else {
@@ -384,23 +425,98 @@ export const ParentCareView: React.FC = () => {
       <Card className="bg-white border-2 border-gray-100 overflow-hidden relative">
          <div className="absolute top-0 left-0 w-2 h-full bg-ios-blue"></div>
          <div className="pl-4">
-            <div className="flex justify-between items-start mb-2 border-b border-gray-50 pb-2">
+            <div className="flex justify-between items-start mb-2 border-b border-gray-50 pb-2 gap-2">
                  {/* Account Filter */}
-                 <div className="flex items-center gap-2">
-                     <Wallet size={16} className="text-gray-400"/>
+                 <div className="flex items-center gap-2 flex-1 min-w-0">
+                     <Wallet size={16} className="text-gray-400 flex-shrink-0"/>
                      <select 
                         value={accountFilter}
                         onChange={e => {
                             setAccountFilter(e.target.value);
                             setIsEditingBbfNote(false); // Reset edit mode on change
                         }}
-                        className="text-sm font-semibold text-gray-700 bg-transparent focus:outline-none"
+                        className="text-sm font-semibold text-gray-700 bg-transparent focus:outline-none truncate"
                      >
                          <option value="All">All Accounts</option>
                          {availableAccounts.map(a => <option key={a} value={a}>{a}</option>)}
                      </select>
                  </div>
+                 <button
+                    type="button"
+                    onClick={() => setShowNewFundInput(v => !v)}
+                    className="flex items-center gap-1 text-xs font-semibold text-ios-blue bg-ios-blue/10 px-2.5 py-1 rounded-lg hover:bg-ios-blue/20 flex-shrink-0"
+                 >
+                    <FolderPlus size={13} /> New Fund
+                 </button>
             </div>
+
+            {showNewFundInput && (
+              <div className="mb-3 space-y-2 bg-blue-50/70 p-2.5 rounded-lg border border-blue-100">
+                <div className="flex gap-2 items-center">
+                  <input
+                    type="text"
+                    value={newFundName}
+                    onChange={e => setNewFundName(e.target.value)}
+                    onKeyDown={e => e.key === 'Enter' && handleCreateNewFund()}
+                    placeholder="Enter new fund name (e.g. Medical Fund)..."
+                    className="flex-1 text-xs bg-white border border-gray-200 rounded-md px-2.5 py-1.5 focus:outline-none focus:border-ios-blue"
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCreateNewFund}
+                    className="px-3 py-1.5 bg-ios-blue text-white text-xs font-semibold rounded-md"
+                  >
+                    Add
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewFundInput(false)}
+                    className="p-1 text-gray-400 hover:text-gray-600"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+                {availableAccounts.filter(f => f !== 'General Balance' && f !== 'Kah Ho Balance').length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1 border-t border-blue-100">
+                    {availableAccounts
+                      .filter(f => f !== 'General Balance' && f !== 'Kah Ho Balance')
+                      .map(f => (
+                        <span key={f} className="inline-flex items-center gap-1 bg-white border border-blue-200 rounded px-2 py-0.5 text-[11px] text-gray-700">
+                          <span>{f}</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const renamed = window.prompt(`Rename fund "${f}" to:`, f);
+                              if (renamed && renamed.trim() && renamed.trim() !== f) {
+                                renameParentFund(f, renamed.trim());
+                                if (accountFilter === f) setAccountFilter(renamed.trim());
+                              }
+                            }}
+                            className="text-blue-500 hover:text-blue-700"
+                            title="Rename fund"
+                          >
+                            <Edit2 size={10} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (window.confirm(`Remove custom fund "${f}" from the list?`)) {
+                                deleteParentFund(f);
+                                if (accountFilter === f) setAccountFilter('All');
+                              }
+                            }}
+                            className="text-red-400 hover:text-red-600"
+                            title="Remove fund"
+                          >
+                            <Trash2 size={10} />
+                          </button>
+                        </span>
+                      ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="flex justify-between items-start mb-4">
                 <div>
@@ -451,6 +567,24 @@ export const ParentCareView: React.FC = () => {
                 <span className="text-ios-blue font-bold text-sm uppercase">Carried Forward</span>
                 <span className="text-3xl font-bold text-ios-blue">{balanceCarriedForward.toFixed(2)}</span>
             </div>
+
+            {accountFilter === 'All' && perFundBalances.length > 0 && (
+              <div className="mt-3 pt-2 border-t border-gray-50 flex flex-wrap gap-1.5">
+                {perFundBalances.map(f => (
+                  <button
+                    key={f.name}
+                    type="button"
+                    onClick={() => setAccountFilter(f.name)}
+                    className="text-[11px] bg-gray-50 hover:bg-gray-100 border border-gray-200 rounded-md px-2 py-1 text-gray-700"
+                  >
+                    <span className="font-medium">{f.name}:</span>{' '}
+                    <span className={`font-bold ${f.balance >= 0 ? 'text-gray-900' : 'text-red-600'}`}>
+                      {f.balance.toFixed(2)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
          </div>
       </Card>
 
@@ -488,16 +622,20 @@ export const ParentCareView: React.FC = () => {
              
              <div className="flex gap-2 items-center">
                  <div className="flex-1">
-                    <input 
-                         list="account-list"
-                         value={addSibSource}
-                         onChange={e => setAddSibSource(e.target.value)}
-                         className="w-full px-3 py-2 bg-white border border-gray-200 rounded-lg focus:outline-none focus:border-ios-blue focus:ring-1 focus:ring-ios-blue"
-                         placeholder="Source (e.g. Kah Ho Balance)"
-                     />
-                     <datalist id="account-list">
-                         {availableAccounts.map(a => <option key={a} value={a} />)}
-                     </datalist>
+                    <select
+                         value={availableAccounts.includes(addSibSource) ? addSibSource : '__custom__'}
+                         onChange={e => {
+                           if (e.target.value === '__new__') {
+                             setShowNewFundInput(true);
+                           } else {
+                             setAddSibSource(e.target.value);
+                           }
+                         }}
+                         className="w-full px-3 py-2 bg-white border border-gray-200 rounded-lg focus:outline-none focus:border-ios-blue focus:ring-1 focus:ring-ios-blue text-sm"
+                     >
+                         {availableAccounts.map(a => <option key={a} value={a}>{a}</option>)}
+                         <option value="__new__">+ Add New Fund...</option>
+                     </select>
                  </div>
                  {editingContribId ? (
                      <div className="flex gap-1">
@@ -542,9 +680,18 @@ export const ParentCareView: React.FC = () => {
                
                <div className="grid grid-cols-5 gap-2">
                    <div className="col-span-3">
-                        <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-1">Category</label>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider">Category</label>
+                          <button
+                            type="button"
+                            onClick={() => setShowManageParentCats(v => !v)}
+                            className="text-[11px] font-semibold text-ios-blue hover:underline"
+                          >
+                            {showManageParentCats ? 'Done' : '+ Add / Edit'}
+                          </button>
+                        </div>
                         <Select value={expenseCategory} onChange={e => setExpenseCategory(e.target.value)} className="mb-0">
-                           {PARENT_EXPENSE_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                           {parentCategories.map(c => <option key={c} value={c}>{c}</option>)}
                         </Select>
                    </div>
                    <div className="col-span-2">
@@ -557,8 +704,84 @@ export const ParentCareView: React.FC = () => {
                             placeholder="0.00"
                             className="mb-0"
                         />
-                   </div>
-               </div>
+                        </div>
+                        </div>
+
+                        {showManageParentCats && (
+                        <div className="bg-white p-2.5 rounded-lg border border-blue-200 space-y-2">
+                        <div className="flex gap-1.5">
+                        <input
+                        type="text"
+                        value={newParentCatName}
+                        onChange={e => setNewParentCatName(e.target.value)}
+                        onKeyDown={e => {
+                         if (e.key === 'Enter') {
+                           e.preventDefault();
+                           if (newParentCatName.trim()) {
+                             addParentExpenseCategory(newParentCatName.trim());
+                             setExpenseCategory(newParentCatName.trim());
+                             setNewParentCatName('');
+                           }
+                         }
+                        }}
+                        placeholder="New parent expense category..."
+                        className="flex-1 text-xs border border-gray-200 rounded px-2 py-1.5 focus:outline-none focus:border-ios-blue"
+                        />
+                        <button
+                        type="button"
+                        onClick={() => {
+                         if (newParentCatName.trim()) {
+                           addParentExpenseCategory(newParentCatName.trim());
+                           setExpenseCategory(newParentCatName.trim());
+                           setNewParentCatName('');
+                         }
+                        }}
+                        className="px-2.5 py-1 bg-ios-blue text-white text-xs font-semibold rounded"
+                        >
+                        Add
+                        </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                        {parentCategories.map(cat => (
+                        <span key={cat} className="inline-flex items-center gap-1 bg-gray-50 border border-gray-200 rounded px-2 py-0.5 text-[11px] text-gray-700">
+                         <span>{cat}</span>
+                         <button
+                           type="button"
+                           onClick={() => {
+                             const renamed = window.prompt(`Rename "${cat}" to:`, cat);
+                             if (renamed && renamed.trim() && renamed.trim() !== cat) {
+                               renameParentExpenseCategory(cat, renamed.trim());
+                               if (expenseCategory === cat) setExpenseCategory(renamed.trim());
+                             }
+                           }}
+                           className="text-blue-500 hover:text-blue-700"
+                           title="Rename"
+                         >
+                           <Edit2 size={10} />
+                         </button>
+                         {parentCategories.length > 1 && (
+                           <button
+                             type="button"
+                             onClick={() => {
+                               if (window.confirm(`Remove category "${cat}"?`)) {
+                                 deleteParentExpenseCategory(cat);
+                                 if (expenseCategory === cat) {
+                                   const next = parentCategories.find(c => c !== cat);
+                                   if (next) setExpenseCategory(next);
+                                 }
+                               }
+                             }}
+                             className="text-red-400 hover:text-red-600"
+                             title="Delete"
+                           >
+                             <Trash2 size={10} />
+                           </button>
+                         )}
+                        </span>
+                        ))}
+                        </div>
+                        </div>
+                        )}
 
                {/* Conditional Free Text Input for 'Others' */}
                {expenseCategory === 'Others' && (
@@ -619,22 +842,23 @@ export const ParentCareView: React.FC = () => {
                {/* Deduction Source & Logic */}
                <div className="space-y-2 pt-2 border-t border-gray-200">
                    <div>
-                       <label className="block text-[10px] font-semibold text-gray-400 uppercase tracking-wider mb-1">Deduct From (Source)</label>
-                       <div className="flex gap-2">
-                           <Select value={deductFrom} onChange={e => setDeductFrom(e.target.value)} className="mb-0 text-sm flex-1">
+                       <label className="block text-[10px] font-semibold text-gray-400 uppercase tracking-wider mb-1">Deduct From (Fund Category)</label>
+                       <div className="flex gap-2 items-center">
+                           <Select
+                             value={deductFrom}
+                             onChange={e => {
+                               if (e.target.value === '__new__') {
+                                 setShowNewFundInput(true);
+                               } else {
+                                 setDeductFrom(e.target.value);
+                               }
+                             }}
+                             className="mb-0 text-sm flex-1"
+                           >
                                {availableAccounts.map(s => <option key={s} value={s}>{s}</option>)}
+                               <option value="__new__">+ Add New Fund...</option>
                            </Select>
                        </div>
-                       <input 
-                            list="deduct-list"
-                            value={deductFrom}
-                            onChange={e => setDeductFrom(e.target.value)}
-                            className="w-full mt-1 px-3 py-2 bg-white border border-gray-200 rounded-lg focus:outline-none focus:border-ios-blue focus:ring-1 focus:ring-ios-blue text-sm"
-                            placeholder="Type custom source or select..."
-                        />
-                        <datalist id="deduct-list">
-                             {availableAccounts.map(s => <option key={s} value={s} />)}
-                        </datalist>
                    </div>
                    {paxCount > 1 && (
                        <div className="flex items-center gap-2">

@@ -150,9 +150,20 @@ export interface SalaryLog {
   notes?: string;
 }
 
+export interface TaxYearConfig {
+  categories: string[];
+  caps: Record<string, number>;
+  reviewed?: boolean;
+}
+
 export interface AppData {
   transactions: Transaction[];
   parentLogs: ParentCareLog[];
+  parentFunds?: string[]; // Persistent list of parent fund categories across all months
+  parentExpenseCategories?: string[]; // Custom/editable parent expense categories
+  expenseCategories?: string[]; // Custom/editable expense categories
+  incomeCategories?: string[]; // Custom/editable income categories
+  taxConfigs?: Record<number, TaxYearConfig>; // Per-year editable tax relief categories & caps
   investments: InvestmentItem[];
   dividends: DividendLog[];
   sales: SaleLog[];
@@ -162,6 +173,19 @@ export interface AppData {
   fdMaturityLogs: FDMaturityLog[]; // New: Log of matured FDs
   salaryLogs: SalaryLog[];
 }
+
+export const getLocalDateStr = (d: Date = new Date()): string => {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+export const getLocalMonthStr = (d: Date = new Date()): string => {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+};
 
 export const INCOME_CATEGORIES = [
   "Net Income", 
